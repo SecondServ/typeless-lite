@@ -1,11 +1,19 @@
 # 专有名词词表：每行一个。会同时喂给 Whisper 和润色模型，用来纠正拼写。
-# 越容易认错的放越前面：Whisper 只看得到前面大约 600 个字符，后面的只有润色模型看得到。
+# 越容易认错的放越前面：Whisper 只看得到前面大约 50 个词（它的提示词有长度上限），后面的只有润色模型看得到。
 Claude
 Claude Code
 Claude Desktop
 Typeless
 GitHub
 开机自启
+Tournaments
+大满贯
+签表
+racket
+拍线
+gear
+For You
+Discover
 Groq
 Whisper
 ChatGPT

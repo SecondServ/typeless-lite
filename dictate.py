@@ -377,6 +377,15 @@ class Learned:
                 self.items.append({"wrong": wrong, "right": right, "count": 1})
             self.save()
 
+    def undo(self, wrong: str, right: str):
+        """撤回一次 add：次数减 1，减到 0 就删掉。"""
+        with self.lock:
+            for it in self.items:
+                if it["wrong"] == wrong and it["right"] == right:
+                    it["count"] -= 1
+            self.items = [it for it in self.items if it["count"] > 0]
+            self.save()
+
     def remove(self, wrong: str, right: str):
         with self.lock:
             self.items = [it for it in self.items if not (it["wrong"] == wrong and it["right"] == right)]
@@ -446,6 +455,8 @@ def find_corrections(inserted: str, before: str, after: str) -> list[tuple[str, 
         if not wrong or not right or wrong == right or len(wrong) > 20 or len(right) > 20:
             continue
         if not re.search(r"[\w一-鿿]", right):  # 只改了标点
+            continue
+        if re.fullmatch(r"[A-Za-z]", wrong) or re.fullmatch(r"[A-Za-z]", right):  # 单个字母：多半是打字打到一半
             continue
         out.append((wrong, right))
     return out
@@ -599,7 +610,7 @@ class Learner:
                         print("[学习] 输入框里没找到刚粘贴的文字，这次不学")
                     else:
                         watch = {"ctrl": ctrl, "inserted": text, "base": snap, "last": snap, "stable": 0,
-                                 "until": time.time() + self.WATCH_SEC}
+                                 "learned_at": snap, "mine": [], "until": time.time() + self.WATCH_SEC}
                 if watch and time.time() > watch["until"]:
                     watch = None
 
@@ -611,27 +622,34 @@ class Learner:
             # 输入框一下子清空了（或少了一大半）：多半是你改完按了发送（微信、Claude 等聊天软件）。
             # 用发送前最后看到的文字来学——前提是那时你已经停手了一下，不是打字打到一半
             if len(now.strip()) < len(w["last"].strip()) * 0.5:
-                if w["stable"] >= 1 and w["last"] != w["base"]:
+                if w["stable"] >= 1 and w["last"] != w["learned_at"]:
                     self.learn(w, w["last"])
                 return None
             w["last"], w["stable"] = now, 0  # 你还在改，等停下来再看
             return w
         w["stable"] += 1
-        if w["stable"] < self.SETTLE or now == w["base"]:
+        if w["stable"] < self.SETTLE or now == w["learned_at"]:
             return w
         self.learn(w, now)
-        w["base"] = now  # 这一轮看完了：以现在的文字为新起点，继续盯后面的修改
-        return w if squash(w["inserted"]) in squash(now) else None
+        return w
 
     def learn(self, w: dict, after: str):
+        """总是拿“刚粘贴时”的文字和现在比。你分几次改（先打 T，停一下，再打 Tour…），
+        前面中途学到的会被撤回，只记最后改成的样子。"""
+        w["learned_at"] = after
         found = find_corrections(w["inserted"], w["base"], after)
+        if found == w["mine"]:
+            return
+        for wrong, right in w["mine"]:
+            self.learned.undo(wrong, right)
+            print(f"[撤回] {wrong} → {right}（你又接着改了）")
         if not found:
             print("[学习] 看到了改动，但不像是纠正认错的词（改得太多或只改了标点），不学")
         for wrong, right in found:
             self.learned.add(wrong, right)
             print(f"[学会了] {wrong} → {right}")
             self.on_learn(wrong, right)
-            w["inserted"] = w["inserted"].replace(wrong, right, 1)
+        w["mine"] = found
 
 
 # ---------------------------------------------------------------- 转写 + 润色
@@ -650,6 +668,12 @@ def missing_span(raw: str, out: str, limit: int = 30) -> str:
     worst = max((a[i1:i2] for op, i1, i2, _, _ in sm.get_opcodes() if op in ("delete", "replace")),
                 key=len, default="")
     return worst if len(worst) > limit else ""
+
+
+def est_tokens(text: str) -> int:
+    """粗估 Whisper 的 token 数：英文大约 3.5 个字母 1 个，中文和符号大约 1 个字 1.5 个（宁可估多）。"""
+    ascii_n = sum(1 for c in text if c.isascii())
+    return int(ascii_n / 3.5 + (len(text) - ascii_n) * 1.5) + 1
 
 
 class Pipeline:
@@ -676,7 +700,13 @@ class Pipeline:
         注意要用中文句号结尾：如果末尾是一串英文词，Whisper 会以为接下来该说英文，
         在中文句子后面自己补一句英文翻译。"""
         words = list(dict.fromkeys(self.learned.terms() + self.dictionary))
-        return ("以下是普通话的句子，可能夹杂English单词，常用词有" + "、".join(words))[:599] + "。"
+        text = "以下是普通话的句子，可能夹杂English单词，常用词有"
+        for i, w in enumerate(words):
+            more = text + ("、" if i else "") + w
+            if est_tokens(more) > 200:  # Whisper 只看最后 224 个 token，留点余量
+                break
+            text = more
+        return text + "。"
 
     # 预热 + 保活：保持和 API 的连接，省掉每次的握手
     def warmup(self):
