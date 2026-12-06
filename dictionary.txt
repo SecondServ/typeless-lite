@@ -1,0 +1,57 @@
+# 专有名词词表：每行一个。会同时喂给 Whisper 和润色模型，用来纠正拼写。
+# 越容易认错的放越前面：Whisper 只看得到前面大约 600 个字符，后面的只有润色模型看得到。
+Claude
+Claude Code
+Claude Desktop
+Typeless
+GitHub
+开机自启
+Groq
+Whisper
+ChatGPT
+GPT
+DeepSeek
+Databricks
+Supabase
+Seedance
+Cloudflare
+SeatGeek
+LinkedIn
+Shopify
+Resend
+Google OAuth
+Breeze TTS
+TTS
+PWA
+MVP
+API Key
+Jam City
+dbt
+SQL
+Python
+BigQuery
+Snowflake
+Looker
+KPI
+DAU
+LTV
+retention
+A/B test
+OLS
+regression
+dashboard
+query
+prompt
+bullet
+to do
+UTR
+NTRP
+ATP
+Wilson
+Tennis Express
+Nvidia
+Sider
+Reddit
+YouTube
+Gmail
+standup

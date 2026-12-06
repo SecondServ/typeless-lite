@@ -1,0 +1,16 @@
+# 私人文件：API key、你的录音、历史记录、学到的词、本机设置
+.env
+.env.txt
+history.jsonl
+recordings/
+last.wav
+learned.json
+config.json
+*.log
+# 打包产物
+build/
+dist/
+*.spec
+__pycache__/
+dist_new/
+icon.png.bak

@@ -1,0 +1,14 @@
+openai>=1.40
+httpx
+numpy
+sounddevice
+pynput>=1.8
+pyperclip
+sv-ttk
+pillow
+# Windows：读输入框（自动学习、光标检测）、单独静音其他程序
+uiautomation; sys_platform == "win32"
+pycaw; sys_platform == "win32"
+# Mac：读输入框、辅助功能权限、屏幕区域
+pyobjc-framework-ApplicationServices; sys_platform == "darwin"
+pyobjc-framework-Cocoa; sys_platform == "darwin"

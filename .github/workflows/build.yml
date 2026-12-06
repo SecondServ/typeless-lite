@@ -1,0 +1,60 @@
+# 每次推送代码，GitHub 的电脑会自动打包 Mac 版和 Windows 版。
+# 打包好的文件在仓库的 Actions 页面 → 最新一次运行 → 页面底部 Artifacts 里下载。
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  mac:
+    runs-on: macos-latest   # Apple 芯片（M1/M2/M3/M4）
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Check code
+        run: python -c "import ast,sys; ast.parse(open('dictate.py',encoding='utf-8').read())"
+      - name: Build app
+        run: |
+          python -m PyInstaller --noconfirm --clean --windowed --name LiteTypeless \
+            --icon icon.png --osx-bundle-identifier com.litetypeless.app \
+            --collect-data sv_ttk --hidden-import pynput.keyboard._darwin --hidden-import pynput.mouse._darwin \
+            --add-data "prompt.txt:." --add-data "prompt_translate.txt:." --add-data "prompt_edit.txt:." \
+            --add-data "dictionary.txt:." --add-data "README.md:." dictate.py
+      - name: Add permission texts and sign
+        run: |
+          PL=dist/LiteTypeless.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'Lite Typeless 需要麦克风来听你说话。'" "$PL"
+          /usr/libexec/PlistBuddy -c "Add :NSAppleEventsUsageDescription string '用来在录音时静音、录完恢复声音。'" "$PL"
+          codesign --force --deep --sign - dist/LiteTypeless.app
+          ditto -c -k --keepParent dist/LiteTypeless.app LiteTypeless-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiteTypeless-mac
+          path: LiteTypeless-mac.zip
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Build exe
+        run: >
+          python -m PyInstaller --noconfirm --clean --windowed --name LiteTypeless --icon icon.ico
+          --collect-data sv_ttk --collect-all uiautomation --collect-submodules pycaw --hidden-import comtypes.stream
+          --exclude-module jedi --exclude-module matplotlib --exclude-module pandas --exclude-module IPython
+          --exclude-module scipy --exclude-module pytest
+          --add-data "prompt.txt;." --add-data "prompt_translate.txt;." --add-data "prompt_edit.txt;."
+          --add-data "dictionary.txt;." --add-data "README.md;." dictate.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiteTypeless-windows
+          path: dist/LiteTypeless
