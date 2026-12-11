@@ -1,5 +1,5 @@
-# 每次推送代码，GitHub 的电脑会自动打包 Mac 版和 Windows 版。
-# 打包好的文件在仓库的 Actions 页面 → 最新一次运行 → 页面底部 Artifacts 里下载。
+# 每次推送代码，GitHub 的电脑会自动打包 Mac 版（Apple 芯片 + Intel）和 Windows 版。
+# 推送到 main 时，Mac 版会发布到 Releases 页面的 “latest”，install_mac.sh 从那里下载，不用登录。
 name: Build
 
 on:
@@ -8,7 +8,14 @@ on:
 
 jobs:
   mac:
-    runs-on: macos-latest   # Apple 芯片（M1/M2/M3/M4）
+    strategy:
+      matrix:
+        include:
+          - runner: macos-latest       # Apple 芯片（M1/M2/M3/M4）
+            arch: arm64
+          - runner: macos-15-intel     # Intel 芯片
+            arch: intel
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -42,11 +49,35 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'Lite Typeless 需要麦克风来听你说话。'" "$PL"
           /usr/libexec/PlistBuddy -c "Add :NSAppleEventsUsageDescription string '用来在录音时静音、录完恢复声音。'" "$PL"
           codesign --force --deep --sign - dist/LiteTypeless.app
-          ditto -c -k --keepParent dist/LiteTypeless.app LiteTypeless-mac.zip
+          ditto -c -k --keepParent dist/LiteTypeless.app LiteTypeless-mac-${{ matrix.arch }}.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: LiteTypeless-mac
-          path: LiteTypeless-mac.zip
+          name: LiteTypeless-mac-${{ matrix.arch }}
+          path: LiteTypeless-mac-${{ matrix.arch }}.zip
+
+  # 推送到 main 时，把两个 Mac 版放到 Releases 的 “latest” 上（固定下载地址，不用登录 GitHub）
+  release:
+    needs: mac
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: LiteTypeless-mac-*
+          merge-multiple: true
+      - name: Publish to the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -la *.zip
+          NOTES="最新版（提交 ${GITHUB_SHA::7}）。Mac 安装：在终端运行
+          curl -fsSL https://raw.githubusercontent.com/${GH_REPO}/main/install_mac.sh | bash"
+          gh release view latest >/dev/null 2>&1 || gh release create latest --target "$GITHUB_SHA" --title "最新版" --notes "$NOTES" --latest
+          gh release edit latest --notes "$NOTES"
+          gh release upload latest LiteTypeless-mac-arm64.zip LiteTypeless-mac-intel.zip --clobber
 
   windows:
     runs-on: windows-latest

@@ -1449,11 +1449,35 @@ class Overlay:
         return img
 
 
+def mac_fix_pynput():
+    """新版 macOS 只允许在主线程读键盘布局（TSMGetInputSourceProperty），
+    pynput 却在后台线程（监听热键、Controller() 粘贴时）去读，一读整个程序就被系统杀掉（闪退）。
+    这里在主线程先读一次，然后让 pynput 一直用这份缓存。必须在主线程、在创建 Listener/Controller 之前调用。"""
+    if not MAC:
+        return
+    import pynput.keyboard._darwin as kd
+    from pynput._util import darwin as ud
+
+    with ud.keycode_context() as ctx:
+        context = ctx
+    mapping = {ud.keycode_to_string(context, k): k for k in range(128)}
+
+    @contextlib.contextmanager
+    def cached_context():
+        yield context
+
+    for mod in (ud, kd):
+        mod.keycode_context = cached_context
+        mod.get_unicode_to_keycode_map = lambda: dict(mapping)
+
+
 class App:
     def __init__(self, cfg: dict, pipe: Pipeline):
         import tkinter as tk
         from tkinter import ttk
         from pynput import keyboard
+
+        mac_fix_pynput()
 
         self.tk, self.ttk, self.keyboard = tk, ttk, keyboard
         self.cfg, self.pipe = cfg, pipe

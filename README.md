@@ -13,20 +13,27 @@
 
 ## Mac 版
 
-Mac 版由 GitHub 自动打包（见 `.github/workflows/build.yml`）：仓库的 Actions 页面 → 最新一次运行 → 底部 Artifacts 下载 `LiteTypeless-mac`，解压得到 `LiteTypeless.app`，拖进“应用程序”文件夹。
+打开“终端”，粘贴这一行回车（安装和以后更新都是这一行，M 系列和 Intel 芯片都能用）：
 
-第一次打开：
+```bash
+curl -fsSL https://raw.githubusercontent.com/SecondServ/typeless-lite/main/install_mac.sh | bash
+```
 
-1. 程序没有付费签名，直接双击会被拦。**右键 → 打开 → 打开**，以后就能正常双击了。如果提示“已损坏”，在终端运行 `xattr -cr /Applications/LiteTypeless.app`
-2. 弹窗让你粘贴 Groq API key
-3. 系统设置 → 隐私与安全性，给 LiteTypeless 打开 **辅助功能**、**输入监控**、**麦克风** 三项，然后退出重开
+它会自动下载对应芯片的最新版、装进“应用程序”、打开程序和权限设置页。剩下 macOS 规定必须你自己点的：
+
+1. 弹窗里粘贴 Groq API key
+2. 系统设置 → 隐私与安全性，给 LiteTypeless 打开 **辅助功能**、**输入监控**（麦克风会在第一次录音时问），然后退出重开
+
+注意：电脑上只留一份 LiteTypeless（比如“下载”文件夹里的旧副本请丢进废纸篓），多份会抢权限，表现为开关明明开着、程序却一直要权限。
+
+安装包由 GitHub 自动打包（见 `.github/workflows/build.yml`），放在 Releases 页面的 “latest”。
 
 和 Windows 的区别：
 
 - 默认热键是 **右 Command**；改写是 热键 + **Option**；粘贴用 Cmd+V
 - 录音时静音是把整台电脑静音（Mac 没有单独静音某个程序的接口），录完恢复
 - 设置、词典、学到的词、历史记录放在 `~/Library/Application Support/LiteTypeless/`
-- 只打包了 Apple 芯片（M 系列）的版本
+- Apple 芯片（M 系列）和 Intel 芯片各有一个版本，安装命令会自动选
 - 开机自启：设置窗口里的开关会在 `~/Library/LaunchAgents/` 放一个登录项
 
 ## 安装（5 分钟）
