@@ -1333,8 +1333,10 @@ class Overlay:
             self.win.update_idletasks()
             self.hwnd = no_activate(self.win)
         else:  # Mac：透明背景的窗口，一直开着，不显示时换成一张全透明的小图（不用反复显示/隐藏，免得抢焦点）
+            self.win.title("LiteTypelessOverlay")  # 用来找到它对应的 NSWindow
             self.win.attributes("-transparent", True)
             self.win.attributes("-topmost", True)
+            self.floated = False
             self.win.config(bg="systemTransparent")
             self.label = tk.Label(self.win, bg="systemTransparent", bd=0, highlightthickness=0)
             self.label.pack()
@@ -1397,6 +1399,25 @@ class Overlay:
         else:
             self.photo.paste(img)
         self.win.geometry(f"{img.width}x{img.height}+{x}+{y}")
+        if not self.floated:
+            self.float_above_all()
+
+    def float_above_all(self):
+        """Mac：Tk 的 -topmost 在窗口还没真正显示时设置会失效（层级还是 0，被别的程序的窗口盖住，看不到胶囊）。
+        窗口显示出来后，直接把它的层级调到状态栏那一层，并让鼠标点击穿透它。"""
+        self.floated = True
+        try:
+            self.win.update_idletasks()
+            from AppKit import NSApp
+
+            for w in NSApp.windows():
+                if w.title() == "LiteTypelessOverlay":
+                    w.setLevel_(25)  # NSStatusWindowLevel：在普通窗口和全屏程序之上
+                    w.setIgnoresMouseEvents_(True)
+                    return
+        except Exception as e:
+            print(f"[胶囊置顶失败] {e}")
+        self.win.attributes("-topmost", True)  # 找不到时退而求其次：显示后再设一次
 
     def render(self):
         from PIL import Image, ImageDraw
