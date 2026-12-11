@@ -845,11 +845,42 @@ class Muter:
     """录音时把其他程序（音乐、视频、会议……）静音，录完恢复。只恢复我们自己静音的那些，
     你本来就静音的程序不会被打开。用的是 Windows 音量合成器里的“每个程序单独静音”。"""
 
+    # 静音期间把“被我们静音的程序名”写进这个文件，恢复后删掉。程序被强制关掉或崩溃、没来得及恢复时，
+    # 下次启动看到这个文件，就把这些程序的声音打开。（Windows 会一直记住“某程序在某耳机上静音”，不恢复就一直没声音）
+    STATE = BASE / "muted.json"
+
     def __init__(self):
         self.q: queue.Queue = queue.Queue()
         self.want = False
         self.pids: set[int] = set()  # 被我们静音的进程
         threading.Thread(target=self._loop, daemon=True).start()
+
+    @staticmethod
+    def _sessions():
+        """所有正在用的输出设备（音箱、各个耳机）上的每个程序的声音：(进程号, 程序名, 音量接口)。
+        不只看默认设备：录音中途切了耳机，也能找回并恢复之前静音的程序。"""
+        import ctypes
+
+        import psutil
+        from comtypes import CLSCTX_ALL
+        from pycaw.pycaw import AudioUtilities, IAudioSessionControl2, IAudioSessionManager2, ISimpleAudioVolume
+
+        devices = AudioUtilities.GetDeviceEnumerator().EnumAudioEndpoints(0, 1)  # 输出设备、已连接的
+        for i in range(devices.GetCount()):
+            try:
+                mgr = ctypes.cast(devices.Item(i).Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None),
+                                  ctypes.POINTER(IAudioSessionManager2))
+                sessions = mgr.GetSessionEnumerator()
+                for j in range(sessions.GetCount()):
+                    ctl = sessions.GetSession(j)
+                    pid = ctl.QueryInterface(IAudioSessionControl2).GetProcessId()
+                    try:
+                        name = psutil.Process(pid).name() if pid else ""
+                    except Exception:
+                        name = ""
+                    yield pid, name, ctl.QueryInterface(ISimpleAudioVolume)
+            except Exception:
+                continue
 
     def set(self, on: bool):
         self.want = on
@@ -860,6 +891,7 @@ class Muter:
             import comtypes
 
             comtypes.CoInitialize()  # 音频接口是 COM，这个线程要先初始化
+            self._recover()
         while True:
             on = self.q.get()
             if on:
@@ -885,19 +917,36 @@ class Muter:
         if not WIN:
             return
         try:
-            from pycaw.pycaw import AudioUtilities
-
-            for sess in AudioUtilities.GetAllSessions():
-                pid, vol = sess.ProcessId, sess.SimpleAudioVolume
+            names = set()
+            for pid, name, vol in self._sessions():
                 if mute and pid not in (0, os.getpid()) and not vol.GetMute():
                     vol.SetMute(1, None)
                     self.pids.add(pid)
+                    names.add(name)
                 elif not mute and pid in self.pids:
                     vol.SetMute(0, None)
+            if mute and names:
+                old = json.loads(self.STATE.read_text(encoding="utf-8")) if self.STATE.exists() else []
+                self.STATE.write_text(json.dumps(sorted(names | set(old)), ensure_ascii=False), encoding="utf-8")
             if not mute:
                 self.pids.clear()
+                self.STATE.unlink(missing_ok=True)
         except Exception as e:
             print(f"[静音/恢复声音失败] {e}")
+
+    def _recover(self):
+        """上次程序没来得及恢复声音就被关掉了：把当时静音的程序都打开。"""
+        try:
+            if not self.STATE.exists():
+                return
+            names = set(json.loads(self.STATE.read_text(encoding="utf-8")))
+            for pid, name, vol in self._sessions():
+                if name in names and vol.GetMute():
+                    vol.SetMute(0, None)
+            self.STATE.unlink(missing_ok=True)
+            print(f"[上次退出时没恢复声音，已重新打开：{'、'.join(sorted(n for n in names if n))}]")
+        except Exception as e:
+            print(f"[恢复上次静音的程序失败] {e}")
 
     def restore_now(self):
         """退出程序时调用：马上恢复声音。"""
