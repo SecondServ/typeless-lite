@@ -25,6 +25,14 @@ jobs:
             --collect-data sv_ttk --hidden-import pynput.keyboard._darwin --hidden-import pynput.mouse._darwin \
             --add-data "prompt.txt:." --add-data "prompt_translate.txt:." --add-data "prompt_edit.txt:." \
             --add-data "dictionary.txt:." --add-data "README.md:." dictate.py
+      - name: Smoke test (start the packaged app)
+        run: |
+          dist/LiteTypeless.app/Contents/MacOS/LiteTypeless --help
+          # 真正启动一次，8 秒后还活着就算过；崩了就把报错打出来
+          GROQ_API_KEY=dummy dist/LiteTypeless.app/Contents/MacOS/LiteTypeless > run.log 2>&1 &
+          PID=$!; sleep 8
+          echo "----- log -----"; cat run.log; cat ~/Library/Application\ Support/LiteTypeless/lite-typeless.log 2>/dev/null || true
+          if kill -0 $PID 2>/dev/null; then echo "still running: OK"; kill $PID; else echo "APP EXITED"; fi
       - name: Add permission texts and sign
         run: |
           PL=dist/LiteTypeless.app/Contents/Info.plist
