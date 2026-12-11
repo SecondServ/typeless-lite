@@ -1325,6 +1325,7 @@ class Overlay:
         import tkinter as tk
 
         self.s = root.winfo_fpixels("1i") / 96 if WIN else 1.0  # 高分屏缩放（Mac 的界面单位本来就是“点”）
+        self.tk = tk
         self.win = tk.Toplevel(root)
         self.win.overrideredirect(True)
         self.win.geometry("1x1+0+0")
@@ -1390,14 +1391,19 @@ class Overlay:
         self.last, self.visible = (img, x, y), True
 
     def show_tk(self, img, x: int, y: int):
-        """Mac：把图片放进透明窗口里。"""
-        from PIL import ImageTk
+        """Mac：把图片放进透明窗口里。
+        不用 PIL 的 ImageTk：打包版（Tk 8.6）里它的 PyImagingPhoto 加载不上，每一帧都报错，胶囊就一直不出来。
+        改成转成 PNG 交给 Tk 自己解码（Tk 8.6 / 9 都支持）。"""
+        import base64
 
-        if self.photo is None or (self.photo.width(), self.photo.height()) != img.size:
-            self.photo = ImageTk.PhotoImage(img)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", compress_level=1)
+        data = base64.b64encode(buf.getvalue()).decode("ascii")
+        if self.photo is None:
+            self.photo = self.tk.PhotoImage(master=self.win, data=data, format="png")
             self.label.config(image=self.photo)
         else:
-            self.photo.paste(img)
+            self.photo.configure(data=data, format="png")
         self.win.geometry(f"{img.width}x{img.height}+{x}+{y}")
         if not self.floated:
             self.float_above_all()
@@ -2008,8 +2014,13 @@ class App:
                     self.finish_capture(ev[1])
         except queue.Empty:
             pass
-        self.draw_meter()
-        self.overlay.draw(self.rec.level)
+        try:  # 画界面出错也不能让 tick 停掉，否则胶囊、状态、历史从此都不再更新
+            self.draw_meter()
+            self.overlay.draw(self.rec.level)
+        except Exception as e:
+            if not getattr(self, "_draw_err", False):
+                self._draw_err = True
+                print(f"[界面绘制出错] {type(e).__name__}: {e}")
         self.root.after(40, self.tick)
 
     def run(self):
