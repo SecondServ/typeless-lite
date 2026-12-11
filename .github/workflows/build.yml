@@ -32,7 +32,10 @@ jobs:
           GROQ_API_KEY=dummy dist/LiteTypeless.app/Contents/MacOS/LiteTypeless > run.log 2>&1 &
           PID=$!; sleep 8
           echo "----- log -----"; cat run.log; cat ~/Library/Application\ Support/LiteTypeless/lite-typeless.log 2>/dev/null || true
-          if kill -0 $PID 2>/dev/null; then echo "still running: OK"; kill $PID; else echo "APP EXITED"; fi
+          if kill -0 $PID 2>/dev/null; then ST="still running: OK"; kill $PID; else ST="APP EXITED"; fi
+          # 把结果写成注释（annotation），不登录也能在运行页面上看到
+          { echo "$ST"; cat run.log; cat ~/Library/Application\ Support/LiteTypeless/lite-typeless.log 2>/dev/null; } \
+            | tail -40 | python3 -c "import sys; t=sys.stdin.read().replace('%','%25').replace('\r','').replace('\n','%0A'); print('::warning title=smoke::'+t)"
       - name: Add permission texts and sign
         run: |
           PL=dist/LiteTypeless.app/Contents/Info.plist
