@@ -967,12 +967,24 @@ class Muter:
                 for pid, name, vol in todo:
                     vol.SetMute(1, None)
                     self.pids.add(pid)
+                print(f"[静音] {'、'.join(sorted({n for _, n, _ in todo if n}))}")
             else:
                 # 按进程号和程序名都恢复：程序在录音期间重开了（换了进程号），也能打开
-                for pid, name, vol in self._sessions():
-                    if pid in self.pids or (name and name in self.names):
-                        if vol.GetMute():
+                pids, names = set(self.pids), set(self.names)
+                for check in range(3):  # 恢复后隔一会儿再复查两次：还静音着的再打开一次
+                    left = []
+                    for pid, name, vol in self._sessions():
+                        if (pid in pids or (name and name in names)) and vol.GetMute():
                             vol.SetMute(0, None)
+                            left.append(name)
+                    if check == 0:
+                        print(f"[恢复声音] {'、'.join(sorted(n for n in names if n))}")
+                    elif left:
+                        print(f"[恢复声音·复查] 又打开了一次：{'、'.join(left)}")
+                    if check < 2:
+                        time.sleep(0.3 if check == 0 else 1.2)
+                        if self.want:  # 已经开始录下一段了，不再复查
+                            break
                 self.pids.clear()
                 self.names.clear()
                 self.STATE.unlink(missing_ok=True)
