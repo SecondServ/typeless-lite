@@ -1361,22 +1361,14 @@ class Overlay:
         import tkinter as tk
 
         self.s = root.winfo_fpixels("1i") / 96 if WIN else 1.0  # 高分屏缩放（Mac 的界面单位本来就是“点”）
-        self.tk = tk
-        self.win = tk.Toplevel(root)
-        self.win.overrideredirect(True)
-        self.win.geometry("1x1+0+0")
-        self.photo = None
         if WIN:
+            self.win = tk.Toplevel(root)
+            self.win.overrideredirect(True)
+            self.win.geometry("1x1+0+0")
             self.win.update_idletasks()
             self.hwnd = no_activate(self.win)
-        else:  # Mac：透明背景的窗口，一直开着，不显示时换成一张全透明的小图（不用反复显示/隐藏，免得抢焦点）
-            self.win.title("LiteTypelessOverlay")  # 用来找到它对应的 NSWindow
-            self.win.attributes("-transparent", True)
-            self.win.attributes("-topmost", True)
-            self.floated = False
-            self.win.config(bg="systemTransparent")
-            self.label = tk.Label(self.win, bg="systemTransparent", bd=0, highlightthickness=0)
-            self.label.pack()
+        else:
+            self.make_mac_panel()
         self.font = load_font(12 * self.s)
         self.badge_font = load_font(10.5 * self.s, bold=True)
         self.state, self.sub, self.task, self.text, self.hide_at = "hidden", "", "dictate", "", 0.0
@@ -1426,40 +1418,41 @@ class Overlay:
             self.show_tk(img, x, y)
         self.last, self.visible = (img, x, y), True
 
+    def make_mac_panel(self):
+        """Mac：胶囊用系统自己的透明浮窗（NSPanel）来画，不用 Tk。
+        Tk 8.6 的透明窗口里，背景设成 systemTransparent 的控件画不出图片（整只胶囊是透明的，看不见）；
+        系统浮窗没有这个问题，还能直接设成：在所有窗口和全屏程序之上、跟着切换桌面、鼠标点击穿透、不抢焦点。"""
+        from AppKit import NSBackingStoreBuffered, NSColor, NSImageView, NSMakeRect, NSPanel
+
+        panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, 1, 1), 1 << 7, NSBackingStoreBuffered, False)  # 1<<7 = 无边框 + 不激活程序
+        panel.setOpaque_(False)
+        panel.setBackgroundColor_(NSColor.clearColor())
+        panel.setHasShadow_(False)
+        panel.setLevel_(25)  # NSStatusWindowLevel：在普通窗口和全屏程序之上
+        panel.setIgnoresMouseEvents_(True)
+        panel.setHidesOnDeactivate_(False)
+        panel.setCollectionBehavior_(1 | 16 | 256)  # 所有桌面都显示 | 不参与调度中心 | 可以盖在全屏程序上
+        view = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 1, 1))
+        view.setImageScaling_(1)  # 按窗口大小铺满
+        panel.setContentView_(view)
+        self.panel, self.view = panel, view
+
     def show_tk(self, img, x: int, y: int):
-        """Mac：把图片放进透明窗口里。
-        不用 PIL 的 ImageTk：打包版（Tk 8.6）里它的 PyImagingPhoto 加载不上，每一帧都报错，胶囊就一直不出来。
-        改成转成 PNG 交给 Tk 自己解码（Tk 8.6 / 9 都支持）。"""
-        import base64
+        """Mac：把图片放进浮窗。x、y 是从屏幕左上角算的；macOS 的窗口坐标从主屏幕左下角算，要翻过来。"""
+        from AppKit import NSImage, NSMakeRect, NSMakeSize, NSScreen
+        from Foundation import NSData
 
         buf = io.BytesIO()
         img.save(buf, format="PNG", compress_level=1)
-        data = base64.b64encode(buf.getvalue()).decode("ascii")
-        if self.photo is None:
-            self.photo = self.tk.PhotoImage(master=self.win, data=data, format="png")
-            self.label.config(image=self.photo)
-        else:
-            self.photo.configure(data=data, format="png")
-        self.win.geometry(f"{img.width}x{img.height}+{x}+{y}")
-        if not self.floated:
-            self.float_above_all()
-
-    def float_above_all(self):
-        """Mac：Tk 的 -topmost 在窗口还没真正显示时设置会失效（层级还是 0，被别的程序的窗口盖住，看不到胶囊）。
-        窗口显示出来后，直接把它的层级调到状态栏那一层，并让鼠标点击穿透它。"""
-        self.floated = True
-        try:
-            self.win.update_idletasks()
-            from AppKit import NSApp
-
-            for w in NSApp.windows():
-                if w.title() == "LiteTypelessOverlay":
-                    w.setLevel_(25)  # NSStatusWindowLevel：在普通窗口和全屏程序之上
-                    w.setIgnoresMouseEvents_(True)
-                    return
-        except Exception as e:
-            print(f"[胶囊置顶失败] {e}")
-        self.win.attributes("-topmost", True)  # 找不到时退而求其次：显示后再设一次
+        raw = buf.getvalue()
+        ns_img = NSImage.alloc().initWithData_(NSData.dataWithBytes_length_(raw, len(raw)))
+        ns_img.setSize_(NSMakeSize(img.width, img.height))
+        screen_h = NSScreen.screens()[0].frame().size.height
+        self.view.setImage_(ns_img)
+        self.panel.setFrame_display_(NSMakeRect(x, screen_h - y - img.height, img.width, img.height), True)
+        if not self.panel.isVisible():
+            self.panel.orderFrontRegardless()
 
     def render(self):
         from PIL import Image, ImageDraw
