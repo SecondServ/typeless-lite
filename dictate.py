@@ -226,6 +226,9 @@ class Recorder:
         self.preroll = collections.deque(maxlen=n)
         self.frames: list[np.ndarray] = []
         self.recording = False
+        self.pending: Path | None = None  # 这段录音正在写入的硬盘文件
+        self.last_pending: Path | None = None  # 刚录完的那段的文件（处理完才删）
+        self.written = 0  # 已经写进文件的块数
         self.lock = threading.Lock()
         self.dev_lock = threading.Lock()  # 换设备时别同时干别的
         self.stream = None
@@ -236,6 +239,25 @@ class Recorder:
             except Exception as e:  # 启动时没有能用的麦克风：先不开，等插上后自动连
                 print(f"[麦克风打不开，插上后会自动连接] {e}")
         threading.Thread(target=self._watch, daemon=True).start()
+        threading.Thread(target=self._spool, daemon=True).start()
+
+    def _flush(self):
+        """把还没写进硬盘的录音追加到 pending 文件。"""
+        with self.lock:
+            path, new = self.pending, self.frames[self.written:]
+            self.written = len(self.frames)
+        if path and new:
+            try:
+                with open(path, "ab") as f:
+                    f.write(np.concatenate(new).astype(np.int16).tobytes())
+            except Exception as e:
+                print(f"[录音写入硬盘失败，不影响这次使用] {e}")
+
+    def _spool(self):
+        while True:
+            time.sleep(0.5)
+            if self.recording:
+                self._flush()
 
     def _open(self):
         self.stream = self.sd.InputStream(
@@ -319,15 +341,19 @@ class Recorder:
     def start(self):
         if not self.keep_open:
             self._open()
+        PENDING.mkdir(exist_ok=True)
         with self.lock:
             self.frames = list(self.preroll)
             self.preroll.clear()
             self.recording = True
+            self.pending, self.written = PENDING / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.sr}.pcm", 0
 
     def stop(self) -> np.ndarray:
+        self._flush()
         with self.lock:
             self.recording = False
             frames, self.frames = self.frames, []
+            self.last_pending, self.pending = self.pending, None
         if not self.keep_open and self.stream is not None:
             self.stream.stop()
             self.stream.close()
@@ -1010,6 +1036,9 @@ def has_text_cursor() -> bool:
 KEEP_RECORDINGS = 30  # recordings 文件夹里保留最近几段录音
 
 
+PENDING = BASE / "pending"  # 正在录、还没处理完的录音。正常处理完就删；程序崩了，下次启动时找回
+
+
 def save_recording(pcm: np.ndarray, sr: int) -> str:
     """把这段录音存进 recordings/，只留最近 KEEP_RECORDINGS 段。返回文件名。"""
     if not len(pcm):
@@ -1542,6 +1571,7 @@ class App:
         if MAC and not mac_trusted():
             self.set_status("wait", "请在 系统设置 → 隐私与安全性 → 辅助功能 和 输入监控 里允许 Lite Typeless，然后重新打开")
         threading.Thread(target=self.worker, daemon=True).start()
+        threading.Thread(target=self.recover, daemon=True).start()
         keyboard.Listener(on_press=self.on_press, on_release=self.on_release, daemon=True).start()
         self.root.after(40, self.tick)
         self.root.deiconify()  # 有些启动方式会让窗口一开始就是最小化的
@@ -1902,6 +1932,8 @@ class App:
     def cancel(self, msg: str):
         self.mode = "idle"
         self.rec.stop()
+        if self.rec.last_pending:
+            self.rec.last_pending.unlink(missing_ok=True)
         self.muter.set(False)
         self.ui.put(("msg", msg) if msg else ("hide",))
 
@@ -1913,9 +1945,10 @@ class App:
         def run():
             time.sleep(self.cfg["tail_ms"] / 1000)  # 多录一点尾音，避免最后一个字被截掉
             pcm = self.rec.stop()
+            pending = self.rec.last_pending
             self.muter.set(False)
             beep("stop", self.cfg["beep"])
-            self.jobs.put((pcm, time.perf_counter() - self.cfg["tail_ms"] / 1000, task))
+            self.jobs.put((pcm, time.perf_counter() - self.cfg["tail_ms"] / 1000, task, pending))
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -1928,45 +1961,84 @@ class App:
     # ---------- 后台：转写 → 润色 → 粘贴
     def worker(self):
         while True:
-            pcm, t_release, task = self.jobs.get()
-            wav = save_recording(pcm, self.cfg["sample_rate"])  # 出问题时可以用 --file 复现
-            selected = ""
-            if task == "edit":
-                self.wait_modifiers_up()
-                selected = selected_text()
-                if not selected.strip():
-                    self.ui.put(("msg", "先选中要改的文字"))
-                    continue
+            pcm, t_release, task, pending = self.jobs.get()
             try:
-                text, t = self.pipe.run(pcm, self.cfg["sample_rate"], task, selected)
+                self.process(pcm, t_release, task)
             except Exception as e:
                 print(f"[出错] {e}")
-                self.ui.put(("msg", "出错了，详情看控制台"))
-                continue
-            if text is None:
-                print(f"（跳过：{t.get('skip')}）")
-                log_history(task, wav, t, None)
-                self.ui.put(("msg", "没听到声音" if len(pcm) == 0 or "声音" in t["skip"] else "没识别到内容"))
-                continue
-            self.wait_modifiers_up()
-            t2 = time.perf_counter()
-            if task == "edit" or has_text_cursor():
-                paste(text, self.cfg["restore_clipboard"])
-            else:  # 光标不在输入框里：不粘贴，放进剪贴板并弹出小窗
-                import pyperclip
+            finally:  # 这段处理完了（成功或者正常地失败），硬盘上的临时录音就不需要了
+                if pending:
+                    pending.unlink(missing_ok=True)
 
-                pyperclip.copy(text)
-                self.ui.put(("copy", text))
-            t3 = time.perf_counter()
-            if task == "dictate" and self.learner and self.cfg["learn"]:
-                self.learner.pasted(text)  # 接下来 2 分钟留意你有没有手动改它
-            total = t3 - t_release
-            info = f"{fmt_timing(t, t3 - t2)} | 松手到出字 {total:.2f}s"
-            print(info)
-            print(f"  {'指令' if task == 'edit' else '原始'}：{t.get('raw')}")
-            print(f"  → {text}")
-            log_history(task, wav, {**t, "total": total}, text)
-            self.ui.put(("done", text, total, info))
+    def recover(self):
+        """上次程序意外退出时，还有没处理完的录音：转写出来，放进剪贴板并弹窗，不让你白说。"""
+        sr0 = self.cfg["sample_rate"]
+        for f in sorted(PENDING.glob("*.try")):  # 上次恢复时又崩了：不再试，只留下 wav
+            pcm = np.fromfile(f, dtype=np.int16)
+            save_recording(pcm, int(f.stem.split("-")[-1].split(".")[0] or sr0))
+            f.unlink(missing_ok=True)
+        for f in sorted(PENDING.glob("*.pcm")):
+            sr = int(f.stem.split("-")[-1]) if f.stem.split("-")[-1].isdigit() else sr0
+            pcm = np.fromfile(f, dtype=np.int16)
+            if len(pcm) < sr * 0.5:
+                f.unlink(missing_ok=True)
+                continue
+            trying = f.with_suffix(".pcm.try")
+            f.rename(trying)
+            try:
+                wav = save_recording(pcm, sr)
+                text, t = self.pipe.run(pcm, sr, "dictate")
+                if text:
+                    import pyperclip
+
+                    pyperclip.copy(text)
+                    print(f"[找回了上次没来得及输入的 {len(pcm) / sr:.0f} 秒录音，已放进剪贴板]\n  → {text}")
+                    log_history("dictate", wav, t, text)
+                    self.ui.put(("copy", text))
+            except Exception as e:
+                print(f"[找回上次的录音失败，录音保存在 recordings/ 里] {e}")
+            trying.unlink(missing_ok=True)
+
+    def process(self, pcm, t_release, task):
+        """一段录音：转写 → 润色 → 粘贴。"""
+        wav = save_recording(pcm, self.cfg["sample_rate"])  # 出问题时可以用 --file 复现
+        selected = ""
+        if task == "edit":
+            self.wait_modifiers_up()
+            selected = selected_text()
+            if not selected.strip():
+                self.ui.put(("msg", "先选中要改的文字"))
+                return
+        try:
+            text, t = self.pipe.run(pcm, self.cfg["sample_rate"], task, selected)
+        except Exception as e:
+            print(f"[出错] {e}")
+            self.ui.put(("msg", "出错了，详情看控制台"))
+            return
+        if text is None:
+            print(f"（跳过：{t.get('skip')}）")
+            log_history(task, wav, t, None)
+            self.ui.put(("msg", "没听到声音" if len(pcm) == 0 or "声音" in t["skip"] else "没识别到内容"))
+            return
+        self.wait_modifiers_up()
+        t2 = time.perf_counter()
+        if task == "edit" or has_text_cursor():
+            paste(text, self.cfg["restore_clipboard"])
+        else:  # 光标不在输入框里：不粘贴，放进剪贴板并弹出小窗
+            import pyperclip
+
+            pyperclip.copy(text)
+            self.ui.put(("copy", text))
+        t3 = time.perf_counter()
+        if task == "dictate" and self.learner and self.cfg["learn"]:
+            self.learner.pasted(text)  # 接下来 2 分钟留意你有没有手动改它
+        total = t3 - t_release
+        info = f"{fmt_timing(t, t3 - t2)} | 松手到出字 {total:.2f}s"
+        print(info)
+        print(f"  {'指令' if task == 'edit' else '原始'}：{t.get('raw')}")
+        print(f"  → {text}")
+        log_history(task, wav, {**t, "total": total}, text)
+        self.ui.put(("done", text, total, info))
 
     # ---------- 界面刷新（每 40ms 一次，在主线程里）
     def tick(self):
