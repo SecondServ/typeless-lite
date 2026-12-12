@@ -879,6 +879,7 @@ class Muter:
         self.q: queue.Queue = queue.Queue()
         self.want = False
         self.pids: set[int] = set()  # 被我们静音的进程
+        self.names: set[str] = set()  # 被我们静音的程序名（chrome.exe 等）
         threading.Thread(target=self._loop, daemon=True).start()
 
     @staticmethod
@@ -942,19 +943,26 @@ class Muter:
         if not WIN:
             return
         try:
-            names = set()
-            for pid, name, vol in self._sessions():
-                if mute and pid not in (0, os.getpid()) and not vol.GetMute():
+            if mute:
+                # 先把“要静音谁”写进文件，再去静音——万一静音到一半程序崩了，下次启动也知道该恢复谁
+                todo = [(pid, name, vol) for pid, name, vol in self._sessions()
+                        if pid not in (0, os.getpid()) and not vol.GetMute()]
+                if not todo:
+                    return
+                old = json.loads(self.STATE.read_text(encoding="utf-8")) if self.STATE.exists() else []
+                self.names |= {name for _, name, _ in todo if name} | set(old)
+                self.STATE.write_text(json.dumps(sorted(self.names), ensure_ascii=False), encoding="utf-8")
+                for pid, name, vol in todo:
                     vol.SetMute(1, None)
                     self.pids.add(pid)
-                    names.add(name)
-                elif not mute and pid in self.pids:
-                    vol.SetMute(0, None)
-            if mute and names:
-                old = json.loads(self.STATE.read_text(encoding="utf-8")) if self.STATE.exists() else []
-                self.STATE.write_text(json.dumps(sorted(names | set(old)), ensure_ascii=False), encoding="utf-8")
-            if not mute:
+            else:
+                # 按进程号和程序名都恢复：程序在录音期间重开了（换了进程号），也能打开
+                for pid, name, vol in self._sessions():
+                    if pid in self.pids or (name and name in self.names):
+                        if vol.GetMute():
+                            vol.SetMute(0, None)
                 self.pids.clear()
+                self.names.clear()
                 self.STATE.unlink(missing_ok=True)
         except Exception as e:
             print(f"[静音/恢复声音失败] {e}")
