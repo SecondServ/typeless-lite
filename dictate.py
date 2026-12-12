@@ -200,11 +200,23 @@ def pick_device(sd, want, sr):
 
 
 def input_count() -> int:
-    """Windows 现在有几个录音设备（实时的，插拔后马上变）。用来发现麦克风插拔。"""
-    if WIN:
-        import ctypes
+    """现在有几个音频设备（实时的，插拔后马上变）。用来发现麦克风插拔。
+    Mac 上不能只靠“麦克风没数据了”：USB 麦克风拔掉后，系统会继续送全是 0 的静音数据，看起来一切正常，
+    结果拔掉再插回来也不会重新连接。所以直接问系统（CoreAudio）现在有几个音频设备。"""
+    import ctypes
 
+    if WIN:
         return ctypes.windll.winmm.waveInGetNumDevs()
+    if MAC:
+        try:
+            ca = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+            # kAudioHardwarePropertyDevices ('dev#')，全局范围（'glob'），主元素（0）
+            addr = (ctypes.c_uint32 * 3)(0x64657623, 0x676C6F62, 0)
+            size = ctypes.c_uint32(0)
+            if ca.AudioObjectGetPropertyDataSize(1, addr, 0, None, ctypes.byref(size)) == 0:  # 1 = 系统对象
+                return size.value // 4  # 每个设备 ID 4 字节
+        except Exception:
+            pass
     return 0
 
 
