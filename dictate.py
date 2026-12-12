@@ -859,8 +859,6 @@ class Muter:
     def _sessions():
         """所有正在用的输出设备（音箱、各个耳机）上的每个程序的声音：(进程号, 程序名, 音量接口)。
         不只看默认设备：录音中途切了耳机，也能找回并恢复之前静音的程序。"""
-        import ctypes
-
         import psutil
         from comtypes import CLSCTX_ALL
         from pycaw.pycaw import AudioUtilities, IAudioSessionControl2, IAudioSessionManager2, ISimpleAudioVolume
@@ -868,8 +866,9 @@ class Muter:
         devices = AudioUtilities.GetDeviceEnumerator().EnumAudioEndpoints(0, 1)  # 输出设备、已连接的
         for i in range(devices.GetCount()):
             try:
-                mgr = ctypes.cast(devices.Item(i).Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None),
-                                  ctypes.POINTER(IAudioSessionManager2))
+                # 用 QueryInterface 拿接口（会正确计数引用）；直接 ctypes.cast 会让接口被多释放一次，用久了程序崩溃
+                mgr = devices.Item(i).Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None) \
+                    .QueryInterface(IAudioSessionManager2)
                 sessions = mgr.GetSessionEnumerator()
                 for j in range(sessions.GetCount()):
                     ctl = sessions.GetSession(j)
