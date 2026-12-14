@@ -8,7 +8,7 @@ python -m PyInstaller --noconfirm --clean --windowed --name LiteTypeless --icon 
   --collect-data sv_ttk --collect-all uiautomation --collect-submodules pycaw --hidden-import comtypes.stream ^
   --exclude-module jedi --exclude-module matplotlib --exclude-module pandas --exclude-module IPython ^
   --exclude-module scipy --exclude-module pytest ^
-  --add-data "prompt.txt;." --add-data "prompt_translate.txt;." --add-data "prompt_edit.txt;." ^
+  --add-data "prompt.txt;." --add-data "prompt_smooth.txt;." --add-data "prompt_translate.txt;." --add-data "prompt_edit.txt;." ^
   --add-data "dictionary.txt;." --add-data "README.md;." dictate.py || goto :err
 if not exist dist\LiteTypeless mkdir dist\LiteTypeless
 if exist dist\LiteTypeless\_internal rmdir /s /q dist\LiteTypeless\_internal

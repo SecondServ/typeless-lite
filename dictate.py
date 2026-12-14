@@ -44,7 +44,7 @@ if FROZEN and MAC:
 else:
     BASE = Path(sys.executable).parent if FROZEN else Path(__file__).resolve().parent
 BUNDLE = Path(getattr(sys, "_MEIPASS", BASE))  # 打包时附带的默认文件
-EDITABLE = ["prompt.txt", "prompt_translate.txt", "prompt_edit.txt", "dictionary.txt", "README.md"]
+EDITABLE = ["prompt.txt", "prompt_smooth.txt", "prompt_translate.txt", "prompt_edit.txt", "dictionary.txt", "README.md"]
 BLOCK = 512  # 每块音频的采样数（16kHz 下约 32ms）
 
 # Whisper 在静音或噪音上常见的“幻觉”输出，直接丢弃
@@ -80,6 +80,7 @@ DEFAULTS = {
     "llm_fallback_extra": {"reasoning_effort": "low"},
     "stt_language": None,
     "llm_enabled": True,
+    "polish_style": "smooth",  # smooth = 捋顺表达（理解意思后重新组织）；verbatim = 保留原话（只纠错、去口头禅）
     "llm_model": "qwen/qwen3.8-27b",
     "llm_extra": {"reasoning_effort": "none"},  # 传给 LLM 的额外参数；关掉“思考”才快
     "input_device": None,  # 麦克风：None=自动；或写设备名的一部分，如 "USB PnP"；或编号（python dictate.py --mics 查看）
@@ -705,6 +706,23 @@ KEEP_ALL = ("\n\n特别注意：上一次整理时你删掉了一整段内容。
             "包括你觉得重复、相似或像是改口的段落——宁可重复，也不能漏。")
 
 
+KEEP_POINTS = ("\n\n特别注意：上一次整理时你漏掉了内容。这次说话者提到的每一个要点、细节、名字、英文词和数字都必须保留，"
+              "只合并真正重复的话，不要压缩成摘要。")
+
+
+def lost_points(raw: str, out: str) -> str:
+    """“捋顺”模式的漏内容检查：返回一句说明（有问题）或空字符串（没问题）。
+    1) 长度缩水到原文（去掉口头禅后）的四成以下；2) 原文里的英文词、数字有三成以上在结果里找不到。"""
+    core = FILLERS.sub("", raw)
+    if len(core) >= 60 and len(FILLERS.sub("", out)) < len(core) * 0.4:
+        return f"原文 {len(core)} 字，整理后只剩 {len(FILLERS.sub('', out))} 字"
+    terms = {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9+.-]{1,}|\d+", raw)} - {"um", "uh"}
+    missing = sorted(w for w in terms if w not in out.lower())
+    if len(terms) >= 4 and len(missing) > len(terms) * 0.3:
+        return "这些词不见了：" + "、".join(missing)
+    return ""
+
+
 def missing_span(raw: str, out: str, limit: int = 30) -> str:
     """原文中在结果里找不到的最长连续一段（忽略标点和口头禅）。超过 limit 个字就返回它，否则返回空。"""
     a, b = FILLERS.sub("", raw).lower(), FILLERS.sub("", out).lower()
@@ -736,7 +754,7 @@ class Pipeline:
         self.learned = Learned(BASE / "learned.json")
         self.pool = concurrent.futures.ThreadPoolExecutor(2)  # 两个转写模型同时跑
         self.prompts = {name: load_prompt(self.dictionary, f"{name}.txt")
-                        for name in ("prompt", "prompt_translate", "prompt_edit")}
+                        for name in ("prompt", "prompt_smooth", "prompt_translate", "prompt_edit")}
 
     @property
     def stt_prompt(self) -> str:
@@ -799,11 +817,13 @@ class Pipeline:
             out = out.split("</think>")[-1].strip()
         return re.sub(r"</?(transcript|selected|instruction)>", "", out).strip()
 
-    def cleanup(self, raw: str, alt: str = "") -> str:
-        """听写：纠错、去口头禅、补标点。alt：第二个模型的转写，有的话两份对照着整理。"""
+    def cleanup(self, raw: str, alt: str = "", style: str | None = None) -> str:
+        """听写：纠错、去口头禅、补标点；“捋顺”模式还会理清逻辑、改通顺。alt：第二个模型的转写，有的话两份对照着整理。"""
         if not self.cfg["llm_enabled"] or len(raw) <= self.cfg["skip_llm_under_chars"]:
             return raw
-        system, user = self.prompts["prompt"] + self.learned.hint_text(), f"<transcript>\n{raw}\n</transcript>"
+        smooth = (style or self.cfg.get("polish_style")) == "smooth"
+        base = self.prompts["prompt_smooth" if smooth else "prompt"]
+        system, user = base + self.learned.hint_text(), f"<transcript>\n{raw}\n</transcript>"
         if alt and alt != raw:  # 这段说明要放在最前面，放在最后模型容易忽略（实测）
             system = TWO_TRANSCRIPTS.strip() + "\n\n" + system
             user = f"<a>\n{raw}\n</a>\n<b>\n{alt}\n</b>"
@@ -815,6 +835,19 @@ class Pipeline:
         # 输出为空，或者比原文长太多（模型可能在“回答”而不是“整理”），退回原文
         if not out or len(out) > len(raw) * 2 + 40:
             return raw
+        if smooth:
+            # 捋顺模式会换说法、调顺序，没法逐字对照；改成检查“是不是缩水太多、丢了英文词和数字”
+            lost = lost_points(raw, out)
+            if lost:
+                print(f"[整理时可能漏了内容，重试] {lost}")
+                try:
+                    out = self.chat(system + KEEP_POINTS, user)
+                except Exception:
+                    out = ""
+                if not out or lost_points(raw, out):
+                    print("[还是漏，这次改用“保留原话”方式整理]")
+                    return self.cleanup(raw, alt, "verbatim")
+            return out
         # 漏段检查：原文里有一整段（>30 个字）在结果里找不到，说明模型把它当成重复/改口删了。
         # 用更严格的要求重试一次，还漏就用原始转写——宁可没润色，也不能丢内容。
         gap = missing_span(raw, out)
@@ -1195,6 +1228,10 @@ def level01(level: float) -> float:
     return max(0.0, min(1.0, (math.log10(1 + level) - 0.8) / 2.9))
 
 
+STYLES = {  # 界面上的“整理方式”选项 → config 里的 polish_style
+    "捋顺表达：理解意思，理清逻辑、改通顺": "smooth",
+    "保留原话：只纠错、去口头禅、加标点": "verbatim",
+}
 POLISH = {  # 界面上的“润色”选项 → (是否润色, 模型, 额外参数)
     "快速（约 0.2 秒）": (True, "qwen/qwen3.8-27b", {"reasoning_effort": "none"}),
     "精准（约 0.6 秒，纠错更强）": (True, "openai/gpt-oss-120b", {"reasoning_effort": "medium"}),
@@ -1708,6 +1745,10 @@ class App:
         self.polish.set(polish_label(cfg))
         self.polish.pack(fill="x")
         self.polish.bind("<<ComboboxSelected>>", self.on_options)
+        self.style = ttk.Combobox(body, values=list(STYLES), state="readonly", font=(FONT, 10))
+        self.style.set(next((k for k, v in STYLES.items() if v == cfg.get("polish_style")), list(STYLES)[0]))
+        self.style.pack(fill="x", pady=(8, 0))
+        self.style.bind("<<ComboboxSelected>>", self.on_options)
         row = ttk.Frame(body)
         row.pack(fill="x", pady=(10, 0))
         ttk.Label(row, text="翻译成", font=(FONT, 10)).pack(side="left")
@@ -1859,6 +1900,7 @@ class App:
     def on_options(self, _=None):
         on, model, extra = POLISH.get(self.polish.get(), (True, None, None))
         self.cfg["llm_enabled"] = on
+        self.cfg["polish_style"] = STYLES.get(self.style.get(), "smooth")
         if model:
             self.cfg["llm_model"], self.cfg["llm_extra"] = model, extra
         self.cfg["beep"] = self.beep_var.get()
