@@ -2110,6 +2110,8 @@ class App:
                     self.finish_capture(ev[1])
         except queue.Empty:
             pass
+        except Exception as e:  # 处理某条消息出错（比如刷新麦克风列表失败）：记下来，tick 照常继续
+            print(f"[界面更新出错] {type(e).__name__}: {e}")
         try:  # 画界面出错也不能让 tick 停掉，否则胶囊、状态、历史从此都不再更新
             self.draw_meter()
             self.overlay.draw(self.rec.level)
@@ -2183,7 +2185,38 @@ def set_autostart(on: bool):
             MAC_AGENT.unlink(missing_ok=True)
 
 
+def already_running() -> bool:
+    """已经开着一个了吗？开着两个的话，按一次热键会粘贴两遍、静音也会互相打架。"""
+    global _instance_lock
+    try:
+        if WIN:
+            import ctypes
+
+            _instance_lock = ctypes.windll.kernel32.CreateMutexW(None, False, "LiteTypelessSingleInstance")
+            return ctypes.windll.kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+        import fcntl
+
+        _instance_lock = open(BASE / ".lock", "w")
+        fcntl.flock(_instance_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    except Exception:
+        return False  # 判断不了时照常启动
+
+
 def run_app(background: bool = False):
+    if already_running():
+        print("已经有一个 Lite Typeless 在运行了，这个不再启动。")
+        if not background:
+            import tkinter as tk
+            from tkinter import messagebox
+
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showinfo("Lite Typeless", "Lite Typeless 已经在运行了（看看任务栏或右下角）。")
+            r.destroy()
+        return
     if sys.platform == "win32":
         import ctypes
 
