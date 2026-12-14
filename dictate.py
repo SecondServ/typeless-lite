@@ -173,14 +173,18 @@ def probe(sd, device, sr, seconds=0.4):
     return True, rms(np.concatenate(got))
 
 
+MISSING = False  # pick_device 的返回值：你选的麦克风现在没插着
+
+
 def pick_device(sd, want, sr):
-    """按 config 的 input_device 选麦克风；没配置就用系统默认，默认的没声音就自动换一个能用的。"""
+    """按 config 的 input_device 选麦克风；没配置（自动）就用系统默认，默认的没声音就自动换一个能用的。
+    你选了某个麦克风、但它现在没插着：不换别的，返回 MISSING，等它插回来自动连上。"""
     inputs = list_inputs(sd)
     if want is not None:
         for i, name in inputs:
             if want == i or (isinstance(want, str) and want.lower() in name.lower()):
                 return i, name
-        print(f"[警告] 找不到 input_device={want!r}，改为自动选择")
+        return MISSING, f"{want}（没连接，插回来会自动连上）"
     try:
         default = sd.query_devices(kind="input")
     except Exception:  # 一个麦克风都没有（比如刚拔掉），等插上再说
@@ -272,6 +276,8 @@ class Recorder:
                 self._flush()
 
     def _open(self):
+        if self.device is MISSING:
+            return
         self.stream = self.sd.InputStream(
             device=self.device, samplerate=self.sr, channels=1, dtype="int16",
             blocksize=BLOCK, latency="low", callback=self._cb,
@@ -327,7 +333,7 @@ class Recorder:
                 if now != count:
                     count, last_try, plugged_at = now, time.time(), time.time()
                     self._reopen(self.want, "设备插拔了，重新连接")
-                elif time.time() - last_try < 10:  # 刚重连过，先别折腾
+                elif time.time() - last_try < 10 or self.device is MISSING:  # 刚重连过 / 在等你插回麦克风
                     continue
                 elif self.stream is None or time.time() - self.last_cb > 2:
                     last_try = time.time()
@@ -1920,6 +1926,9 @@ class App:
             return
         self.key_down = True
         self.mask_menu()
+        if self.mode == "idle" and self.rec.device is MISSING:
+            self.ui.put(("msg", "麦克风没连接"))
+            return
         if self.mode == "idle":
             self.mode, self.t_down, self.other_key = "hold", time.perf_counter(), False
             self.task = "translate" if self.shift_down else "edit" if self.alt_down else "dictate"
